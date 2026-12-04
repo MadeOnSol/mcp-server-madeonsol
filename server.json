@@ -6,15 +6,31 @@
     "url": "https://github.com/madeonsol/mcp-server-madeonsol.git",
     "source": "github"
   },
-  "version": "4.2.1",
+  "version": "4.2.2",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mcp-server-madeonsol",
-      "version": "4.2.1",
+      "version": "4.2.2",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "MADEONSOL_API_KEY",
+          "description": "MadeOnSol API key (msk_...). Recommended; the free tier (200 requests/day) works. Get one at https://madeonsol.com/pricing. Without it the server only works in keyless x402 mode (SVM_PRIVATE_KEY plus the x402 payment-policy settings).",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "MADEONSOL_AGENT_GATEWAY_ENABLED",
+          "description": "Set to \"on\" to add the six Agent Intelligence Gateway tools (paid PRO+ key required).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        }
+      ]
     }
   ]
 }

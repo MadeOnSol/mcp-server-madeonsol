@@ -55,11 +55,16 @@ export declare class SolanaPaymentBudget {
     reserve(atomic: string): () => void;
 }
 export declare function solanaPaymentPolicyFromConfig(get: (key: string) => string | undefined): SolanaPaymentPolicy;
+/** Maximum number of unresolved GET payments per client, including payments being signed. */
+export declare const MAX_PENDING_PAYMENTS = 64;
 /**
  * One challenge and at most one payment. No new payment is ever created for a
  * request whose proof was sent: a lost or pending paid answer is recovered
  * with the SAME proof and a payer-signed PAYMENT-RECOVERY header (PAY-05),
- * bounded by `recovery`. Recovery sends consume no budget.
+ * bounded by `recovery`. If the bound is reached while the answer is still
+ * pending, a later call for the same request (same path and query) on this
+ * client resumes that payment instead of paying again. Recovery sends consume
+ * no budget.
  */
 export declare function createSolanaPaidFetch(privateKey: string, budget: SolanaPaymentBudget, baseUrl: string, transport?: typeof fetch, recovery?: RecoveryOptions): Promise<typeof fetch>;
 export {};

@@ -584,7 +584,31 @@ function registerTools(server: McpServer) {
 
   // ── Wallet Tracker tools (REST auth only — all mutating operations) ──
   {
-    const hasRestAuth = authMode === "madeonsol";
+    server.tool(
+    "madeonsol_token_holders",
+    "Read current Solana holders, up to 100 owners with coverage and supply concentration. Inspect source and as_of.",
+    { mint: z.string(), source: z.enum(["index", "census"]).optional(), include_wallet_flags: z.boolean().optional().describe("API key only: enrich the disclosed owners") },
+    readOnlyAnnotations,
+    async ({ mint, source, include_wallet_flags }) => {
+      if (include_wallet_flags && authMode !== "madeonsol") {
+        return { isError: true, content: [{ type: "text" as const, text: "Wallet flag enrichment requires an API key." }] };
+      }
+      const params: Record<string, string> = {};
+      if (source) params.source = source;
+      if (include_wallet_flags) params.include_wallet_flags = "true";
+      return { content: [{ type: "text" as const, text: await query(`/api/x402/tokens/${encodeURIComponent(mint)}/holders`, params) }] };
+    }
+  );
+  server.tool(
+    "madeonsol_token_bundle_share",
+    "Read current bundle holdings with broad same-slot and strict linked-wallet shares. A null share means unavailable.",
+    { mint: z.string(), window: z.enum(["1h", "6h", "24h"]).default("24h"), min_wallets: z.number().int().min(3).max(20).default(3) },
+    readOnlyAnnotations,
+    async ({ mint, window, min_wallets }) => ({
+      content: [{ type: "text" as const, text: await query(`/api/x402/tokens/${encodeURIComponent(mint)}/bundle-share`, { window, min_wallets }) }],
+    })
+  );
+  const hasRestAuth = authMode === "madeonsol";
     async function walletTrackerRequest(method: string, path: string, body?: unknown): Promise<string> {
       const headers: Record<string, string> = { "Content-Type": "application/json", ...apiKeyHeaders() };
       const res = await fetch(`${BASE_URL}/api/v1${path}`, {
@@ -768,7 +792,7 @@ function registerTools(server: McpServer) {
 
       server.tool(
         "madeonsol_wallet_trades",
-        "Cursor-paginated raw trades for any wallet. Filter by action (buy/sell), specific token_mint, time window via since/until (Unix seconds; default last 90 days). Cursor encodes (block_time, id) for stable DESC pagination — pass next_cursor from the previous response to fetch older trades. Limit 1-500 (default 100). Each trade carries price_sol/price_usd (THIS trade's executed price = sol_amount / token_amount, the trader's all-in rate incl. swap fee and any account rent) and market_price_sol/market_price_usd (the canonical pool price near that slot, shared by every trade in it) — added 2026-08-16, this route previously returned amounts and no price. PRO+.",
+        "Cursor-paginated raw trades for any wallet. Filter by action (buy/sell), specific token_mint, time window via since/until (Unix seconds; default last 90 days). Cursor encodes (block_time, id) for stable DESC pagination — pass next_cursor from the previous response to fetch older trades. Limit 1-500 (default 100). sol_amount is null when the SOL consideration is unproven (event.price_status quote_unpriced / proceeds_unattributed); 0 is a measured zero. Each trade carries price_sol/price_usd (THIS trade's executed price = sol_amount / token_amount, the trader's all-in rate incl. swap fee and any account rent) and market_price_sol/market_price_usd (the canonical pool price near that slot, shared by every trade in it) — added 2026-08-16, this route previously returned amounts and no price. PRO+.",
         {
           address: z.string().describe("Solana wallet address (base58)"),
           limit: z.number().min(1).max(500).default(100).describe("Trades per page (1-500)"),
@@ -1141,24 +1165,7 @@ function registerTools(server: McpServer) {
       }
     );
 
-    server.tool(
-      "madeonsol_token_bundle_share",
-      "One 'bundled now' figure for a Solana token: bundled_pct_of_supply_now = share of supply held RIGHT NOW by every bundle wallet (the launch bundle UNION every coordinated cluster in the window, each wallet counted once), read from the chain. Null (with held_now.incomplete_reason) unless every wallet was read: never a partial sum. scope says launch_and_clusters or launch_cohort_only (clusters unavailable). Cached 30 s per (mint, window, min_wallets). Pair with the WS channel token:bundles to re-read on every new cluster or exit. PRO+.",
-      {
-        mint: z.string().describe("Token mint address (base58)"),
-        window: z.enum(["1h", "6h", "24h"]).optional().describe("Cluster window (default 24h)"),
-        min_wallets: z.number().int().min(3).max(20).optional().describe("Minimum distinct buyers per cluster (default 3)"),
-      },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mint, window, min_wallets }) => {
-        const qs = new URLSearchParams();
-        if (window !== undefined) qs.set("window", window);
-        if (min_wallets !== undefined) qs.set("min_wallets", String(min_wallets));
-        const query = qs.toString();
-        const path = `/tokens/${encodeURIComponent(mint)}/bundle-share${query ? `?${query}` : ""}`;
-        return { content: [{ type: "text" as const, text: await restQuery("GET", path) }] };
-      }
-    );
+
 
     server.tool(
       "madeonsol_kol_token_trades",
@@ -1195,20 +1202,7 @@ function registerTools(server: McpServer) {
       })
     );
 
-    server.tool(
-      "madeonsol_token_holders",
-      "Live holder census + concentration for a Solana token — WHO HOLDS NOW (madeonsol_token_cap_table is who bought first). Read live from the ledger at confirmed: every token account of the mint (mint-scoped getProgramAccounts), merged per owner, ranks 1–100 retained. concentration.holder_count is EXACT — distinct non-zero owners minus the excluded pools/curves/burns — and is null ONLY when the census is not served (provider refusal for a TRUMP/JUP/BONK-class mega-cap, a timeout, or balances adding up to more than the mint supply): then source.method=getTokenLargestAccounts, source.census_fallback_reason is set and only the top-20 view is served; it is NEVER estimated from trades. Every disclosed owner carries labels[] from MadeOnSol wallet intelligence — deployer / kol / early_buyer / buyer / bundle / bot / dump_cluster (+ kol_name, early_buyer_rank, bot_confidence, historical_win_rate); an EMPTY labels[] means unknown to us, NOT verified clean. Liquidity pools, bonding curves, vaults and burn addresses are EXCLUDED from the circulating denominator and NAMED in excluded[] with reason = pool (dex + pool_address set) | bonding_curve (pump.fun/LaunchLab) | burn | program_account (off-curve owner we could not attribute); concentration splits them into pool_pct / burned_pct / program_pct (over TOTAL supply), while top1/top10/top20/top50/top100_share and deployer/kol/early_buyer/bundle/bot/dump_cluster_pct are over circulating (supply minus excluded). amount_raw / supply_raw / circulating_raw are raw u64 returned as decimal STRINGS — never coerce to a float. Disclosure is tier-gated: PRO ranks 1–10, ULTRA 1–50, BUSINESS 1–100 (the maths is tier-independent). Large established tokens take 5–30 s to enumerate upstream: the first call may return HTTP 503 with error_kind=holder_scan_in_progress and retry_after_seconds=20 — the scan keeps running and is cached, so retry after ~20 s and the answer is instant. 404 not_a_mint = not a mint on-chain; 503 holder_rpc_unavailable (retry 15 s) = we fail closed rather than guess. PRO+ — BASIC receives HTTP 403.",
-      {
-        mint: z.string().describe("Token mint address (base58)"),
-        include_wallet_flags: z.boolean().optional().describe("Add holders[].wallet_flags (bot / bundler / dumper / KOL / deployer reputation) + wallet_flags_meta"),
-      },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mint, include_wallet_flags }) => {
-        const query = include_wallet_flags ? "include_wallet_flags=true" : "";
-        const path = `/tokens/${encodeURIComponent(mint)}/holders${query ? `?${query}` : ""}`;
-        return { content: [{ type: "text" as const, text: await restQuery("GET", path) }] };
-      }
-    );
+
 
     server.tool(
       "madeonsol_token_locks",
@@ -1495,7 +1489,7 @@ function registerTools(server: McpServer) {
 
     server.tool(
       "madeonsol_token_trades",
-      "Mint-scoped trade tape — cursor-paginated raw trades for one token, newest first (the backfill/history complement to the live DEX firehose stream). Each trade: tx_signature, wallet_address, action (buy|sell), sol_amount, token_amount, price_sol|null, price_usd|null, market_price_sol|null, market_price_usd|null, early_buyer_rank|null, slot|null, block_time (unix sec), traded_at (ISO). TWO PRICES, and picking the wrong one gives wrong answers: price_sol is THIS trade's executed price (sol_amount / token_amount — the trader's all-in rate, including swap fee and any account rent, not the pool mid), while market_price_sol is the canonical pool price sampled near that slot and is SHARED by every trade in the slot. Use price_sol for cost basis, fills and PnL; use market_price_sol for a per-token price series independent of trade size and direction. Filters: action, wallet, since/until (unix seconds — defaults to FULL history, not 90d). Pass next_cursor from the previous response to page older trades; has_more tells you when to stop. Coverage honesty: capture starts 2026-04-12 and is pump.fun-pipeline scoped — the response carries coverage.history_start + coverage.scope so agents can reason about gaps. PRO/ULTRA only.",
+      "Mint-scoped trade tape — cursor-paginated raw trades for one token, newest first (the backfill/history complement to the live DEX firehose stream). Each trade: tx_signature, wallet_address, action (buy|sell), sol_amount|null (null = SOL consideration unproven, see event.price_status; 0 = measured zero), token_amount, price_sol|null, price_usd|null, market_price_sol|null, market_price_usd|null, early_buyer_rank|null, slot|null, block_time (unix sec), traded_at (ISO). TWO PRICES, and picking the wrong one gives wrong answers: price_sol is THIS trade's executed price (sol_amount / token_amount — the trader's all-in rate, including swap fee and any account rent, not the pool mid), while market_price_sol is the canonical pool price sampled near that slot and is SHARED by every trade in the slot. Use price_sol for cost basis, fills and PnL; use market_price_sol for a per-token price series independent of trade size and direction. Filters: action, wallet, since/until (unix seconds — defaults to FULL history, not 90d). Pass next_cursor from the previous response to page older trades; has_more tells you when to stop. Coverage honesty: capture starts 2026-04-12 and is pump.fun-pipeline scoped — the response carries coverage.history_start + coverage.scope so agents can reason about gaps. PRO/ULTRA only.",
       {
         mint: z.string().describe("Token mint address (base58)"),
         limit: z.number().min(1).max(500).default(100).describe("Trades per page (1-500, default 100)"),

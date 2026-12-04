@@ -1,6 +1,6 @@
 // Canonical source. Mirrored into the two Solana adapters by
 // packages/sync-solana-payment.mjs; CI rejects drift between published copies.
-import { createRecoveringFetch } from "./x402-recovery.js";
+import { X402PaymentError, createRecoveringFetch, pendingResume, x402RequestHash } from "./x402-recovery.js";
 export const SOLANA_PAYMENT_NETWORK = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
 export const SOLANA_PAYMENT_ASSET = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 function fail(message) { throw new Error(`Solana payment policy: ${message}`); }
@@ -163,11 +163,16 @@ async function challengeBody(response) {
         return fail("invalid payment challenge JSON");
     }
 }
+/** Maximum number of unresolved GET payments per client, including payments being signed. */
+export const MAX_PENDING_PAYMENTS = 64;
 /**
  * One challenge and at most one payment. No new payment is ever created for a
  * request whose proof was sent: a lost or pending paid answer is recovered
  * with the SAME proof and a payer-signed PAYMENT-RECOVERY header (PAY-05),
- * bounded by `recovery`. Recovery sends consume no budget.
+ * bounded by `recovery`. If the bound is reached while the answer is still
+ * pending, a later call for the same request (same path and query) on this
+ * client resumes that payment instead of paying again. Recovery sends consume
+ * no budget.
  */
 export async function createSolanaPaidFetch(privateKey, budget, baseUrl, transport = fetch, recovery = {}) {
     const origin = httpsUrl(baseUrl).origin;
@@ -183,12 +188,39 @@ export async function createSolanaPaidFetch(privateKey, budget, baseUrl, transpo
     const paidTransport = createRecoveringFetch(transport, {
         attemptTimeoutMs: budget.policy.timeoutMs, ...recovery, rail: "solana", sign: signRecovery,
     });
+    // A paid answer still pending when its recovery bound was reached keeps its
+    // resume handle here, keyed by the server's request identity (method, path,
+    // sorted query). The next call for the same request resumes that payment
+    // instead of signing a new one; it stays until a final answer arrives.
+    const pending = new Map();
+    const remember = (key, resume) => {
+        if (resume)
+            pending.set(key, resume);
+        else
+            pending.delete(key);
+    };
+    const tracked = async (key, send) => {
+        pending.set(key, null);
+        try {
+            const response = await send();
+            remember(key, pendingResume(response));
+            return response;
+        }
+        catch (err) {
+            remember(key, err instanceof X402PaymentError ? err.resume : undefined);
+            throw err;
+        }
+    };
     return async (input, init) => {
         const original = new Request(input, init);
         if (httpsUrl(original.url).origin !== origin)
             fail("request origin mismatch");
         if (original.headers.has("PAYMENT-SIGNATURE") || original.headers.has("X-PAYMENT"))
             fail("payment already attempted");
+        const key = original.method === "GET" ? await x402RequestHash("GET", original.url) : null;
+        const resume = key ? pending.get(key) : undefined;
+        if (key && resume)
+            return tracked(key, resume);
         const controller = new AbortController();
         const deadline = Date.now() + budget.policy.timeoutMs;
         const check = () => {
@@ -213,6 +245,7 @@ export async function createSolanaPaidFetch(privateKey, budget, baseUrl, transpo
         };
         let release;
         let creating = false;
+        let slotReserved = false;
         try {
             check();
             const request = new Request(original, { redirect: "error", signal: controller.signal });
@@ -237,6 +270,15 @@ export async function createSolanaPaidFetch(privateKey, budget, baseUrl, transpo
             const required = budget.select(envelope, request.url);
             const offer = required.accepts[0];
             release = budget.reserve(offer.amount);
+            if (key) {
+                // Another challenge may have completed while this request was waiting.
+                if (pending.has(key))
+                    fail("payment already pending for this request; retry to recover");
+                if (pending.size >= MAX_PENDING_PAYMENTS)
+                    fail("pending payment limit reached; resume an earlier request");
+                pending.set(key, null);
+                slotReserved = true;
+            }
             if (budget.policy.beforePayment) {
                 const approved = await bounded(Promise.resolve(budget.policy.beforePayment(Object.freeze({ url: request.url,
                     network: offer.network, asset: offer.asset, payTo: offer.payTo,
@@ -261,9 +303,13 @@ export async function createSolanaPaidFetch(privateKey, budget, baseUrl, transpo
             // may settle, so each send gets its own timeout and a lost answer is
             // recovered with this exact proof; only the caller's own signal stops it.
             clearTimeout(timer);
-            return await paidTransport(new Request(retry, { signal: original.signal }));
+            const submit = () => paidTransport(new Request(retry, { signal: original.signal }));
+            slotReserved = false; // tracked now owns this slot until the result is final
+            return await (key ? tracked(key, submit) : submit());
         }
         finally {
+            if (key && slotReserved)
+                pending.delete(key);
             if (!creating)
                 release?.();
             clearTimeout(timer);
