@@ -626,7 +626,7 @@ function registerTools(server: McpServer) {
     if (hasRestAuth) {
       server.tool(
         "madeonsol_wallet_tracker_watchlist",
-        "List your tracked wallets with labels and remaining watchlist capacity. PRO 50, ULTRA 100, BUSINESS 500 wallets (the Free tier has no wallet tracker).",
+        "List your tracked wallets with labels and remaining watchlist capacity. The response carries your plan limit and what remains; the per-plan sizes are on madeonsol.com/pricing (PRO+; the Free tier has no wallet tracker).",
         {},
         { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         async () => ({
@@ -1863,7 +1863,7 @@ function registerTools(server: McpServer) {
 
     server.tool(
       "madeonsol_price_alerts_list",
-      "List your price alerts. PRO=5 alerts, ULTRA=25. Each alert monitors a token's MC for dip/recovery events.",
+      "List your price alerts. Each alert monitors a token's MC for dip/recovery events. The number of active alerts is capped by your plan (PRO+): madeonsol_me shows your limit and usage, madeonsol.com/pricing lists the plans.",
       {},
       { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       async () => ({

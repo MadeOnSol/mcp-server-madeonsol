@@ -413,7 +413,7 @@ Every "first KOL buy on a token mint" event. Filterable by **scout tier** (S/A/B
 
 ### Price Alerts *(new in 1.9)*
 
-CRUD for token dip/recovery price alerts. Fires when a token's market cap crosses your threshold. PRO=5 rules, ULTRA=50, BUSINESS=150.
+CRUD for token dip/recovery price alerts. Fires when a token's market cap crosses your threshold. The number of active alerts is capped per plan (see madeonsol.com/pricing; `madeonsol_me` shows your limit and usage).
 
 | Tool | Description |
 |---|---|

@@ -483,7 +483,7 @@ function registerTools(server) {
             return JSON.stringify(await res.json(), null, 2);
         }
         if (hasRestAuth) {
-            server.tool("madeonsol_wallet_tracker_watchlist", "List your tracked wallets with labels and remaining watchlist capacity. PRO 50, ULTRA 100, BUSINESS 500 wallets (the Free tier has no wallet tracker).", {}, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, async () => ({
+            server.tool("madeonsol_wallet_tracker_watchlist", "List your tracked wallets with labels and remaining watchlist capacity. The response carries your plan limit and what remains; the per-plan sizes are on madeonsol.com/pricing (PRO+; the Free tier has no wallet tracker).", {}, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, async () => ({
                 content: [{ type: "text", text: await walletTrackerRequest("GET", "/wallet-tracker/watchlist") }],
             }));
             server.tool("madeonsol_wallet_tracker_add", "Add a Solana wallet to your watchlist. Returns 409 if already tracked or limit reached.", {
@@ -1301,7 +1301,7 @@ function registerTools(server) {
             content: [{ type: "text", text: await restQuery("DELETE", `/kol/first-touches/subscriptions/${encodeURIComponent(id)}`) }],
         }));
         // ── Price alerts (PRO/ULTRA, v1.9) ──
-        server.tool("madeonsol_price_alerts_list", "List your price alerts. PRO=5 alerts, ULTRA=25. Each alert monitors a token's MC for dip/recovery events.", {}, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, async () => ({
+        server.tool("madeonsol_price_alerts_list", "List your price alerts. Each alert monitors a token's MC for dip/recovery events. The number of active alerts is capped by your plan (PRO+): madeonsol_me shows your limit and usage, madeonsol.com/pricing lists the plans.", {}, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, async () => ({
             content: [{ type: "text", text: await restQuery("GET", "/price-alerts") }],
         }));
         server.tool("madeonsol_price_alerts_create", "Create a price alert. Captures baseline MC from current token_prices. Fires when MC drops below baseline × (1 − drop_pct/100). Optional recovery_pct fires again on recovery. Returns webhook_secret ONCE — store it.", {
