@@ -1,43 +1,106 @@
-# Smithery + Glama configuration: https://smithery.ai/docs/config
-# MadeOnSol MCP Server — Solana memecoin intelligence (KOL tracker, deployer hunter, DEX firehose)
+# Smithery configuration: https://smithery.ai/docs/config
+# MadeOnSol MCP Server: Solana memecoin intelligence (KOL tracker, deployer hunter, DEX firehose)
+#
+# Source of truth: the MadeOnSol monorepo packages/mcp-server-madeonsol/smithery.yaml.
+# scripts/release-sdks.sh copies it to the mirror on every release (MCP_MIRROR_FILES).
+#
+# Two auth modes, exactly as the server's own start-up check (src/index.ts resolveAuthMode):
+#   * API key (recommended): MADEONSOL_API_KEY only.
+#   * Keyless x402: SVM_PRIVATE_KEY plus the five payment-policy values that
+#     src/solana-payment.ts solanaPaymentPolicyFromConfig() REQUIRES (X402_PAY_TO,
+#     X402_FEE_PAYER, X402_MAX_AMOUNT_ATOMIC, X402_MAX_TOTAL_AMOUNT_ATOMIC, SVM_RPC_URL).
+#     Without them the server refuses to start ("X402_PAY_TO is required in keyless mode").
+#     Keyless also needs the optional x402 peer dependencies, so the command installs them.
+# Guard: src/lib/__tests__/mcp-smithery-config.test.ts in the monorepo.
 
 startCommand:
   type: stdio
   configSchema:
     type: object
     description: >
-      Provide either MADEONSOL_API_KEY (recommended — free tier 200 req/day at https://madeonsol.com/pricing)
-      OR SVM_PRIVATE_KEY (pay-per-call via x402 micropayments). At least one is required at runtime.
+      Provide EITHER MADEONSOL_API_KEY (recommended; free tier 200 req/day at https://madeonsol.com/pricing)
+      OR keyless x402 pay-per-call: SVM_PRIVATE_KEY together with X402_MAX_AMOUNT_ATOMIC,
+      X402_MAX_TOTAL_AMOUNT_ATOMIC and SVM_RPC_URL (X402_PAY_TO and X402_FEE_PAYER default to the
+      canonical MadeOnSol values). When both are set the API key is used and the wallet key is not passed on.
     properties:
       MADEONSOL_API_KEY:
         type: string
         title: "MadeOnSol API key (recommended)"
         description: >
-          Your MadeOnSol API key, starts with msk_. Free tier (200 req/day, no card) at
-          https://madeonsol.com/pricing. Unlocks the full v1 REST surface including
-          KOL feed, deployer alerts, alpha-wallet intel, coordination, first-touch
-          scout signal, copy-trade rules, and the DEX firehose (ULTRA).
+          Your MadeOnSol API key, starts with msk_. Free tier (200 req/day, no card; live feeds
+          5 minutes delayed, paid keys are real-time) at https://madeonsol.com/pricing.
       SVM_PRIVATE_KEY:
         type: string
-        title: "Solana wallet private key (x402 alternative)"
+        title: "Solana wallet private key (keyless x402)"
         description: >
-          Base58-encoded Solana private key for pay-per-call via x402 micropayments.
-          Use this if you'd rather not sign up — the server autopays per request from
-          this wallet. Only needed if MADEONSOL_API_KEY is not set.
+          Base58-encoded Solana private key for pay-per-call x402 micropayments in mainnet USDC.
+          Only used when MADEONSOL_API_KEY is not set. Requires the four x402 settings below.
+      X402_MAX_AMOUNT_ATOMIC:
+        type: string
+        title: "x402: max per payment (atomic USDC)"
+        description: >
+          Keyless only. Maximum per payment in atomic USDC units (1 USDC = 1000000). Solana prices are
+          5000 to 20000, so at least "20000" reaches every endpoint.
+      X402_MAX_TOTAL_AMOUNT_ATOMIC:
+        type: string
+        title: "x402: lifetime budget (atomic USDC)"
+        description: >
+          Keyless only. Total the server may authorize for this process, in atomic USDC units
+          (for example "1000000" = 1 USDC). Resets when the server restarts.
+      SVM_RPC_URL:
+        type: string
+        title: "x402: trusted Solana RPC URL (HTTPS)"
+        description: >
+          Keyless only. Your trusted HTTPS Solana mainnet RPC URL. There is no public RPC fallback.
+      X402_PAY_TO:
+        type: string
+        title: "x402: merchant wallet"
+        default: "GLu63pRCYrp4BJu5P5ciYKxgeZFW9c8TJ8jWzK3TB9AR"
+        description: >
+          Keyless only. Trusted merchant wallet that receives USDC. Canonical value, also shown on
+          https://madeonsol.com/x402.
+      X402_FEE_PAYER:
+        type: string
+        title: "x402: facilitator fee payer"
+        default: "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+        description: >
+          Keyless only. Trusted facilitator wallet that pays transaction fees (PayAI). Must differ from your wallet.
       MADEONSOL_API_URL:
         type: string
         default: "https://madeonsol.com"
-        description: "MadeOnSol API base URL (defaults to https://madeonsol.com)."
+        description: "MadeOnSol API base URL. Keyless mode requires exactly https://madeonsol.com."
+    anyOf:
+      - required: [MADEONSOL_API_KEY]
+      - required: [SVM_PRIVATE_KEY, X402_MAX_AMOUNT_ATOMIC, X402_MAX_TOTAL_AMOUNT_ATOMIC, SVM_RPC_URL]
   commandFunction:
     |-
-    (config) => ({
-      command: 'npx',
-      args: ['-y', 'mcp-server-madeonsol'],
-      env: {
-        ...(config.MADEONSOL_API_KEY ? { MADEONSOL_API_KEY: config.MADEONSOL_API_KEY } : {}),
-        ...(config.SVM_PRIVATE_KEY ? { SVM_PRIVATE_KEY: config.SVM_PRIVATE_KEY } : {}),
+    (config) => {
+      const env = {
+        MCP_TRANSPORT: 'stdio',
         MADEONSOL_API_URL: config.MADEONSOL_API_URL || 'https://madeonsol.com'
+      };
+      if (config.MADEONSOL_API_KEY) {
+        env.MADEONSOL_API_KEY = String(config.MADEONSOL_API_KEY);
+        return { command: 'npx', args: ['-y', 'mcp-server-madeonsol'], env };
       }
-    })
+      if (config.SVM_PRIVATE_KEY) {
+        env.SVM_PRIVATE_KEY = String(config.SVM_PRIVATE_KEY);
+        env.X402_PAY_TO = String(config.X402_PAY_TO || 'GLu63pRCYrp4BJu5P5ciYKxgeZFW9c8TJ8jWzK3TB9AR');
+        env.X402_FEE_PAYER = String(config.X402_FEE_PAYER || '2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4');
+        for (const k of ['X402_MAX_AMOUNT_ATOMIC', 'X402_MAX_TOTAL_AMOUNT_ATOMIC', 'SVM_RPC_URL']) {
+          if (config[k] !== undefined && config[k] !== '') env[k] = String(config[k]);
+        }
+        return {
+          command: 'npx',
+          args: ['-y',
+            '-p', 'mcp-server-madeonsol',
+            '-p', '@x402/fetch@^2.8.0', '-p', '@x402/core@^2.8.0', '-p', '@x402/svm@^2.8.0',
+            '-p', '@solana/kit@^8.0.0', '-p', '@scure/base@^2.0.0',
+            'mcp-server-madeonsol'],
+          env
+        };
+      }
+      return { command: 'npx', args: ['-y', 'mcp-server-madeonsol'], env };
+    }
   exampleConfig:
     MADEONSOL_API_KEY: "msk_your_free_key_from_madeonsol_dot_com_pricing"
