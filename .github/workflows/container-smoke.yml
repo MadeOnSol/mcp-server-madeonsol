@@ -1,0 +1,86 @@
+name: Container smoke (stdio tools/list)
+
+# Builds the Docker image from the PR checkout and lists the MCP tools over
+# stdio in both auth modes. Pull requests only: no push, tag, release or
+# schedule trigger, read-only token, no secrets, nothing is pushed or published.
+# The API key and wallet key below are throwaway dummies: tools/list makes no
+# API call and no payment (the probe never calls a tool).
+#
+# Expected counts are for the dist committed in this repo (released 4.2.1:
+# API key 108, keyless 26). Update them in the release that changes the tool set.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPECT_API_KEY_TOOLS: "108"
+      EXPECT_KEYLESS_TOOLS: "26"
+      # smithery.yaml defaults (= MadeOnSol's x402 receiving wallet and the PayAI fee payer); checked below.
+      DEFAULT_PAY_TO: GLu63pRCYrp4BJu5P5ciYKxgeZFW9c8TJ8jWzK3TB9AR
+      DEFAULT_FEE_PAYER: 2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Defaults match smithery.yaml
+        run: |
+          grep -q "default: \"$DEFAULT_PAY_TO\"" smithery.yaml
+          grep -q "default: \"$DEFAULT_FEE_PAYER\"" smithery.yaml
+
+      - name: docker build (clean, from the PR checkout)
+        run: docker build --pull --no-cache -t mos-mcp:pr .
+
+      - name: API-key mode (dummy key, no payment configuration)
+        run: |
+          node .github/smoke/mcp-probe.mjs "$EXPECT_API_KEY_TOOLS" \
+            docker run -i --rm -e MCP_TRANSPORT=stdio -e MADEONSOL_API_KEY=msk_ci_dummy_not_a_key mos-mcp:pr
+
+      - name: Throwaway wallet key (unfunded, generated per run)
+        run: |
+          key=$(node -e '
+            const { generateKeyPairSync } = require("node:crypto");
+            const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+            const b = Buffer.concat([Buffer.from(privateKey.export({ format: "jwk" }).d, "base64url"), Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url")]);
+            const A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+            let n = BigInt("0x" + b.toString("hex")), s = "";
+            while (n > 0n) { s = A[Number(n % 58n)] + s; n /= 58n; }
+            process.stdout.write(s);')
+          echo "::add-mask::$key"
+          echo "CI_WALLET=$key" >> "$GITHUB_ENV"
+
+      - name: Keyless mode, image as built (records whether the optional x402 peers are present; informational)
+        continue-on-error: true
+        run: |
+          node .github/smoke/mcp-probe.mjs "$EXPECT_KEYLESS_TOOLS" \
+            docker run -i --rm -e MCP_TRANSPORT=stdio -e SVM_PRIVATE_KEY="$CI_WALLET" \
+              -e X402_PAY_TO="$DEFAULT_PAY_TO" -e X402_FEE_PAYER="$DEFAULT_FEE_PAYER" \
+              -e X402_MAX_AMOUNT_ATOMIC=20000 -e X402_MAX_TOTAL_AMOUNT_ATOMIC=20000 \
+              -e SVM_RPC_URL=https://rpc.invalid.example mos-mcp:pr
+
+      - name: Keyless mode with the x402 peers (what smithery.yaml's npx -p launch provides)
+        run: |
+          node .github/smoke/mcp-probe.mjs "$EXPECT_KEYLESS_TOOLS" \
+            docker run -i --rm -e MCP_TRANSPORT=stdio -e SVM_PRIVATE_KEY="$CI_WALLET" \
+              -e X402_PAY_TO="$DEFAULT_PAY_TO" -e X402_FEE_PAYER="$DEFAULT_FEE_PAYER" \
+              -e X402_MAX_AMOUNT_ATOMIC=20000 -e X402_MAX_TOTAL_AMOUNT_ATOMIC=20000 \
+              -e SVM_RPC_URL=https://rpc.invalid.example \
+              --entrypoint sh mos-mcp:pr -c \
+              'npm install --no-save --omit=dev --no-audit --no-fund --loglevel=error @x402/fetch@^2.8.0 @x402/core@^2.8.0 @x402/svm@^2.8.0 @solana/kit@^8.0.0 @scure/base@^2.0.0 >&2 && exec node dist/index.js'
