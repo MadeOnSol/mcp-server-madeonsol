@@ -118,11 +118,11 @@
     },
     {
       "name": "madeonsol_sniper_recent",
-      "description": "Deshred pre-confirm pump.fun deploy feed — new launches surface ~500ms before they confirm on-chain (reconstructed from shred-level data)."
+      "description": "Early pump.fun deploy instruction observations (ULTRA/BUSINESS/ENTERPRISE API key; no x402). Not proof of execution; no guaranteed lead time."
     },
     {
       "name": "madeonsol_sniper_by_deployer",
-      "description": "Deshred pre-confirm deploys filtered to a single deployer wallet — audit a deployer's recent launches before tracking them."
+      "description": "Early deploy observations filtered to one deployer wallet (ULTRA/BUSINESS/ENTERPRISE API key)."
     },
     {
       "name": "madeonsol_discovery",
@@ -130,7 +130,7 @@
     },
     {
       "name": "madeonsol_wallet_tracker_watchlist",
-      "description": "List tracked wallets and remaining capacity (Pro 50 / Ultra 100 / Business 500)."
+      "description": "List tracked wallets and remaining capacity (Pro 50 / Ultra 250 / Business 1,000)."
     },
     {
       "name": "madeonsol_wallet_tracker_add",
@@ -446,15 +446,15 @@
     },
     {
       "name": "madeonsol_sniper_watchlist_list",
-      "description": "List your custom sniper watchlist (tracked deployer wallets, any tier). PRO+/ULTRA only."
+      "description": "List your custom sniper watchlist (tracked deployer wallets, any tier). ULTRA/BUSINESS/ENTERPRISE only."
     },
     {
       "name": "madeonsol_sniper_watchlist_add",
-      "description": "Add one or many deployer wallets to your sniper watchlist. PRO+/ULTRA only."
+      "description": "Add one or many deployer wallets to your sniper watchlist. ULTRA/BUSINESS/ENTERPRISE only."
     },
     {
       "name": "madeonsol_sniper_watchlist_remove",
-      "description": "Remove a deployer wallet from your sniper watchlist. PRO+/ULTRA only."
+      "description": "Remove a deployer wallet from your sniper watchlist. ULTRA/BUSINESS/ENTERPRISE only."
     },
     {
       "name": "madeonsol_wallet_tracker_relabel",

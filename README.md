@@ -15,19 +15,19 @@
 > `https://madeonsol.com/api/agent-gateway/mcp` (Streamable HTTP, `Authorization:
 > Bearer msk_…`); it does not implement MCP OAuth, so OAuth-only connectors
 > cannot use it. MCP is how an agent invokes tools, not a billing plan. See the
-> [Gateway contract](../../docs/agent-gateway.md).
+> [Gateway contract](https://madeonsol.com/agent-gateway/docs).
 
 The hosted `/api/agent-gateway/mcp` transport uses per-request
 account keys and custom Authorization headers. It does not implement MCP OAuth;
 do not expose this package's private loopback HTTP adapter as a public service.
 
 
-> **Six-family early-stream expansion (#457, not activated):** the managed `earlyStream()`
+> **Six-family early-stream (ShredPrism, ULTRA+):** the managed `earlyStream()`
 > client, private-list controls and token/wallet helpers are implemented in the
-> `madeonsol-x402` TypeScript SDK. This package does **not** gain that managed client
-> or new MCP/plugin actions from this PR. Existing sniper compatibility is ULTRA+
-> and deploy-only. See the [release-candidate wire contract](https://madeonsol.com/docs/shredprism-stream.md)
-> for raw WebSocket integration; publication/version parity remains a release gate.
+> `madeonsol-x402` TypeScript SDK (4.1.0+). This package does **not** gain that managed client
+> or new MCP/plugin actions. Existing sniper compatibility is ULTRA+
+> and deploy-only. See the [wire contract](https://madeonsol.com/docs/shredprism-stream.md)
+> for raw WebSocket integration.
 
 
 [![npm version](https://img.shields.io/npm/v/mcp-server-madeonsol?style=flat-square)](https://www.npmjs.com/package/mcp-server-madeonsol)
@@ -42,7 +42,7 @@ MCP server for [MadeOnSol](https://madeonsol.com) Solana KOL intelligence API. U
 
 <!-- Do not hardcode mutable corpus counts in this summary. Live cross-chain and active-Solana KOL counts, indexed vs profiled deployers and decoded DEX scope have distinct canonical definitions on the website. -->
 
-> Real-time Solana trading intelligence: follow the active Solana KOL roster with <3s latency on paid keys and x402 pay-per-call (free-tier live feeds are 5-min delayed), score the reputation-profiled Solana deployer subset, surface deshred deploy signals **~500ms before on-chain confirmation**, detect multi-KOL coordination, surface bundle-cohort holdings (which same-slot wallets still hold a token's supply), verify any wallet's CURRENT on-chain holdings straight from its token accounts, and stream trades from supported Solana DEX programs across 9+ programs. Free tier: 200 REST requests/day on eligible endpoints (live feeds 5-min delayed) — no signup payment. Get a key at [madeonsol.com/pricing](https://madeonsol.com/pricing). **Metric scopes and current coverage:** [Solana API](https://madeonsol.com/solana-api) · [DEX registry](https://madeonsol.com/solutions/dex-data) · [Pricing](https://madeonsol.com/pricing).
+> Real-time Solana trading intelligence: follow the active Solana KOL roster with <3s latency on paid keys and x402 pay-per-call (free-tier live feeds are 5-min delayed), score the reputation-profiled Solana deployer subset, surface early deploy observations (ULTRA+, no guaranteed lead time), detect multi-KOL coordination, surface bundle-cohort holdings (which same-slot wallets still hold a token's supply), verify any wallet's CURRENT on-chain holdings straight from its token accounts, and stream trades from supported Solana DEX programs across 9+ programs. Free tier: 200 REST requests/day on eligible endpoints (live feeds 5-min delayed) — no signup payment. Get a key at [madeonsol.com/pricing](https://madeonsol.com/pricing). **Metric scopes and current coverage:** [Solana API](https://madeonsol.com/solana-api) · [DEX registry](https://madeonsol.com/solutions/dex-data) · [Pricing](https://madeonsol.com/pricing).
 
 > **Server update 2026-10-05/08 (no package change needed): realtime developer activity and USDC/USDT trade sizing.** The signed webhook event `dev:activity` (PRO+) and the ULTRA+ DEX-socket `dev_subscribe` path deliver `dev_sell`, `dev_buy`, `dev_token_transfer_out` and `dev_token_transfer_in` (a transfer is never a sell). Transfer detection is now the union of the legacy bounded developer-wallet watch and the broad SPL Token/Token-2022 candidate source for attributed creators while live. `transfer_watch_coverage` describes only the legacy watch; `transfer_sources.broad` in the subscribe ack reports broad-source state/gaps. Recovered broad-source rows are REST history only, never retroactive realtime alerts. Missing creator attribution, source gaps and unsupported mixed swap + standalone-transfer cases remain limitations. On `dex:trades`, a swap paid in USDC or USDT now carries `sol_amount` = the SOL equivalent of its stable leg (used by `dust`, `min_sol`, `max_sol`) plus the additive fields `sol_amount_basis` (`native_sol` | `stable_quote_equivalent` | `stable_quote_unconverted`) and `stable_quote`; `stable_quote_unconverted` means `sol_amount` 0 (size unknown). Details: [changelog](https://madeonsol.com/changelog).
 
@@ -270,6 +270,10 @@ The Docker image uses the same loopback restriction and requires both environmen
 | `madeonsol_kol_trending_tokens` | Tokens ranked by KOL buy volume (5m–12h windows). ULTRA adds full KOL wallet addresses. |
 | `madeonsol_kol_pnl` | Deep per-wallet PnL: equity curve, risk metrics, closed positions. ULTRA adds open positions (tokens bought but not yet sold). |
 | `madeonsol_kol_timing` | KOL entry/exit timing profile — available on all tiers |
+| `madeonsol_kol_alerts_recent` | Unified live KOL alert feed — consensus clusters, fresh-token KOL buys, heating-up wallets. PRO+ |
+| `madeonsol_kol_compare_wallets` | Side-by-side comparison of 2–4 KOL wallets (5 on ULTRA) (strategy, winrates, ROI, percentile). PRO+ adds 30d overlap tokens |
+| `madeonsol_kol_token_entry_order` | Ranked KOL first-buyers for a token, ordered by entry time. PRO+ adds `percentile_pnl_7d` |
+| `madeonsol_kol_token_trades` | **New 4.2** · Every stored tracked-KOL trade on one token, newest first, keyset paged |
 
 ### Deployer Hunter
 
@@ -277,26 +281,40 @@ The Docker image uses the same loopback restriction and requires both environmen
 |---|---|
 | `madeonsol_deployer_alerts` | Pump.fun deployer launches with KOL enrichment. Filter by tier (elite/good/moderate/rising/cold). ULTRA unlocks full pagination. Each alert's `deployers` now includes `deployer_sol_balance` — the deployer wallet's SOL balance at alert time (null for historical rows). |
 | `madeonsol_deployer_trajectory` | Deployer skill curve — streaks, rolling bond rate, trend — available on all tiers |
+| `madeonsol_deployer_leaderboard` | Deployer reputation leaderboard (bonding rate, recent form, total bonded, last deploy); compare lifetime `bonding_rate` with rolling `recent_bond_rate` |
+| `madeonsol_deployer_stats` | Ecosystem-wide deployer stats — `tracked_count`, `signals_today`, `bonds_detected`, chain-wide `bond_rate`, per-tier counts |
+| `madeonsol_deployer_profile` | One deployer's profile — `is_deployer`, nested `deployer` object, `pump_stats`, `pump_tokens`, `launchpad_tokens` |
+| `madeonsol_deployer_tokens` | Every token deployed by one wallet, paginated (`only_bonded` for graduations) |
+| `madeonsol_deployer_alert_stats` | Deployer alert volume with bond-rate and MC-multiplier distributions per tier |
+| `madeonsol_deployer_best_tokens` | Best-performing recent tokens from ranked deployers, by peak MC multiple |
+| `madeonsol_deployer_recent_bonds` | Tokens from tracked deployers that just graduated, newest first |
+| `madeonsol_deployer_as_of` | A deployer's reputation as it stood on a given date (write-on-change snapshot, no look-ahead) — PRO+ |
+| `madeonsol_deployer_rewards` | pump.fun creator-fee rewards for a wallet: `collected` vs `attributed`, never merged — PRO+ |
+| `madeonsol_deployer_activity` | One newest-first timeline of a wallet's deployer activity (launches, dev buys/sells/transfers, fee claims, funding) — PRO+ |
 | `madeonsol_deployer_history` | A pump.fun deployer's daily reputation time-series (`bonding_rate`, `recent_bond_rate`, `tier`, `avg_peak_mc` per day) — backtest deployer signals at launch time without look-ahead bias. `limit` 1–365 (default 90) |
 
 ### Early sniper observations (ULTRA/BUSINESS/ENTERPRISE)
 
-Pre-confirm pump.fun deploy feed reconstructed from shred-level (**deshred**) data — launches surface **~500ms before they confirm on-chain**. Pro sees elite/good deployers; Ultra sees every tier.
+Early pump.fun deploy instruction observations reconstructed from shred-level (**deshred**) data. ULTRA, BUSINESS or ENTERPRISE API key required (no x402; the keyless sniper endpoint was retired on 2026-10-06 with HTTP 410). An observation is not proof of execution, and there is no guaranteed lead time.
 
 | Tool | Description |
 |---|---|
 | `madeonsol_sniper_recent` | Early deploy observations for ULTRA/BUSINESS/ENTERPRISE API keys. No x402; no guaranteed lead time. Observations are not proof of execution. |
 | `madeonsol_sniper_by_deployer` | Deshred deploys for a single deployer wallet (Ultra) |
+| `madeonsol_sniper_watchlist_list` | List your custom sniper deployer watchlist (any tier) — ULTRA+ |
+| `madeonsol_sniper_watchlist_add` | Add one or many deployer wallets to your sniper watchlist; `madeonsol_sniper_recent(watchlist: true)` narrows to them — ULTRA+ |
+| `madeonsol_sniper_watchlist_remove` | Remove a deployer wallet from your sniper watchlist — ULTRA+ |
 
 ### Wallet Tracker
 
 | Tool | Description |
 |---|---|
-| `madeonsol_wallet_tracker_watchlist` | List your tracked wallets and remaining capacity (Pro: 50, Ultra: 100, Business: 500; the Free tier has no wallet tracker) |
+| `madeonsol_wallet_tracker_watchlist` | List your tracked wallets and remaining capacity (Pro: 50, Ultra: 250, Business: 1,000 per chain; the Free tier has no wallet tracker) |
 | `madeonsol_wallet_tracker_add` | Add a wallet to your watchlist |
 | `madeonsol_wallet_tracker_remove` | Remove a wallet from your watchlist |
 | `madeonsol_wallet_tracker_trades` | Historical swap/transfer events for watched wallets (120-day retention). Returns `events[]` + `next_cursor` / `next_cursor_slot`. `action` is `buy` or `sell` (swaps only; transfers have `action: null`, select them with `event_type: transfer`). `order` = `slot` (default) or `block_time`; page with `before_slot` or the legacy `before` |
 | `madeonsol_wallet_tracker_summary` | Per-wallet stats: swap counts, SOL bought/sold, last event |
+| `madeonsol_wallet_tracker_relabel` | Rename (or clear) the label on a wallet already in your watchlist |
 
 ### Universal Wallet *(new in 1.8 — any wallet, not just curated KOLs, PRO+)*
 
@@ -343,6 +361,12 @@ Scored from 1.5M+ early-buyer records (wallets seen in the first 20 buyers of Pu
 | `madeonsol_tokens_batch_risk` | PRO+ | Bulk risk scoring (evidence, not a verdict) for up to 50 mints — same shape as `madeonsol_token_risk` + `as_of`. Untracked mints return `{ mint, error: "not_tracked" }` without failing the batch; counts as one request |
 | `madeonsol_token_candles` | PRO+ | Historical OHLCV candles (1m–1d). PRO=OHLCV 30d; ULTRA=+net flow, liquidity delta, MEV volume, full history |
 | `madeonsol_token_flow` | PRO+ | Trade-flow aggregate (organic-vs-fake volume) over a 1h/24h `window` — unique wallets/buyers/sellers, buy/sell counts + SOL, `net_sol`, `trades_per_wallet` wash-trading proxy |
+| `madeonsol_token_get` | All | Per-mint snapshot: price (VWAP), market cap, 24h volume, deployer reputation, KOL activity, `first_seen_at` / `age_seconds`, blacklist status. ULTRA adds individual KOL wallet addresses |
+| `madeonsol_token_batch` | All | Bulk `madeonsol_token_get` for up to 50 mints in one request |
+| `madeonsol_tokens_batch_buyer_quality` | All | Bulk buyer-quality scoring for up to 50 mints (shares the 5-min cache; `cache_hits` counter) |
+| `madeonsol_token_bundles` | **New 4.2** · PRO+ | Every coordinated buy cluster on a token over time (launch bundle and later clusters), with current holdings and exit progress |
+| `madeonsol_token_bundle_share` | **New 4.2** · PRO+ | One "bundled now" figure: share of supply held right now by every bundle wallet (null with a reason unless every wallet was read) |
+| `madeonsol_token_top_traders` | PRO+ | Wallets that made (or lost) the most on a token, ranked by realized PnL or ROI (25 on PRO, 100 on ULTRA), enriched with KOL/alpha identity |
 | `madeonsol_token_trades` | **New 1.19** · PRO+ | Mint-scoped trade tape — cursor-paginated raw trades for one token (action / wallet / since–until filters, default FULL history). History starts 2026-04-12; `coverage` block marks scope |
 
 ### Copy-Trade Rules (PRO+)
@@ -389,7 +413,7 @@ Every "first KOL buy on a token mint" event. Filterable by **scout tier** (S/A/B
 
 ### Price Alerts *(new in 1.9)*
 
-CRUD for token dip/recovery price alerts. Fires when a token's market cap crosses your threshold. PRO=5 rules, ULTRA=25.
+CRUD for token dip/recovery price alerts. Fires when a token's market cap crosses your threshold. PRO=5 rules, ULTRA=50, BUSINESS=150.
 
 | Tool | Description |
 |---|---|
@@ -398,15 +422,17 @@ CRUD for token dip/recovery price alerts. Fires when a token's market cap crosse
 | `madeonsol_price_alerts_get` | Get one alert rule by ID |
 | `madeonsol_price_alerts_update` | Update fields or toggle `is_active` |
 | `madeonsol_price_alerts_delete` | Delete permanently |
+| `madeonsol_price_alerts_events` | Fired price alert event history (30-day retention) |
 
 ### Scout Leaderboard & KOL Consensus *(new in 1.9)*
 
 | Tool | Tier | Description |
 |---|---|---|
 | `madeonsol_scout_leaderboard` | PRO+ | Top scout-tier KOLs ranked by first-touch follow-on rate, win rate, and ROI |
-| `madeonsol_kol_consensus` | PRO+ | Tokens with the strongest KOL agreement signal — weighted by scout score and recent PnL |
-| `madeonsol_peak_history` | PRO+ | Historical peak-density windows for a token — every coordination spike with KOL breakdown |
+| `madeonsol_kol_consensus` | PRO+ | KOL consensus on one token — KOL buyers vs sellers, exit rate, net SOL flow, median entry MC |
+| `madeonsol_peak_history` | PRO+ | Peak market-cap history for a token — ATH MC, drawdown from peak, MC at bond and 1h/6h/24h/7d after bond, time-to-bond |
 | `madeonsol_coordination_history` | PRO+ | Global coordination event log with token, KOL count, score, and outcome |
+| `madeonsol_signal_performance` | All | Hit rate, sample size, median outcome and confidence window for a named signal (e.g. `kol_coordination`, `first_touch`) |
 
 ### Wallet Derived Stats *(new in 1.9)*
 
@@ -421,6 +447,7 @@ CRUD for token dip/recovery price alerts. Fires when a token's market cap crosse
 | `madeonsol_stream_session_kill` | Evict a live WebSocket session by id to free its connection slot (e.g. a ghost socket) — PRO/ULTRA |
 | `madeonsol_create_webhook` | Register a webhook for real-time push notifications — PRO/ULTRA |
 | `madeonsol_list_webhooks` | List your registered webhooks — PRO/ULTRA |
+| `madeonsol_update_webhook` | Update a webhook's URL, subscribed events, or active state |
 | `madeonsol_delete_webhook` | Delete a webhook by ID — PRO/ULTRA |
 | `madeonsol_test_webhook` | Send a test payload to verify a webhook — PRO/ULTRA |
 
@@ -435,7 +462,7 @@ CRUD for token dip/recovery price alerts. Fires when a token's market cap crosse
 
 | Tier | Price | Wallets tracked | Requests/day |
 |------|-------|-----------------|--------------|
-| BASIC (free) | $0 | 10 | 200 |
+| BASIC (free) | $0 | — | 200 |
 | PRO | €43/mo (€430/yr) ≈ $49 | 50 | 10,000 |
 | ULTRA | €131/mo (€1310/yr) ≈ $149 | 250 + WS events | 100,000 |
 | BUSINESS | €400/mo (€4000/yr) ≈ $449 | 1,000 + WS events | 500,000 |
