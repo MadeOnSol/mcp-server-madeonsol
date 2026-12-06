@@ -927,7 +927,9 @@ function registerTools(server: McpServer) {
         webhook_id: z.number().describe("ID of the webhook to test"),
         event: z.string().optional().describe("Which of the webhook's subscribed events to sample (e.g. 'kol:trade', 'wallet_tracker:event'). Omit for the first subscribed event; an unsubscribed event is answered with 400."),
       },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      // POST /webhooks/test delivers a real test message to the configured webhook: not read-only, and two
+      // identical calls deliver two messages, so not idempotent either.
+      { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       async ({ webhook_id, event }) => ({
         content: [{ type: "text" as const, text: await restQuery("POST", "/webhooks/test", event ? { webhook_id, event } : { webhook_id }) }],
       })
