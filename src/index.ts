@@ -1560,6 +1560,19 @@ function registerTools(server: McpServer) {
       })
     );
 
+    server.tool(
+      "madeonsol_token_sell_quote",
+      "Exact sell quote per venue (GET /tokens/{mint}/sell-quote, contract sell-quote.v1, PRO+, msk_ API key only, no x402 route): what a seller of `amount` RAW token units would receive on each known venue (up to 5, no route aggregation). Per venue: amount_out_raw = the NET amount after every venue fee, exact integer string in the quote mint's raw units, with quote_mint and quote_decimals; gross_out_raw and per-component fees in raw units; amount_out_sol_estimate and amount_out_usd_estimate are ESTIMATES from a price (null with estimate_status when no price) and never change amount_out_raw. Every quote is a SNAPSHOT at one confirmed slot (as_of_slot, head_slot, slots_behind_head at most 2, age_ms at most 2 s), price_semantics snapshot_not_guaranteed: execution is not guaranteed. A venue whose engine cannot prove the number is status refused with one closed reason and retryable, and every amount null (never 0 for unknown). best_pool_by_quote names the best ok pool per quote mint; different quote mints are never ranked against each other. Venues quoted today: pump.fun curve, LaunchLab curve, PumpSwap, Raydium AMM v4 / CPMM, Meteora DAMM v1 / v2; concentrated pools (Orca Whirlpool, Raydium CLMM, Meteora DLMM) mostly refuse pool_not_subscribed for now.",
+      {
+        mint: z.string().describe("Token mint address (base58)"),
+        amount: z.string().regex(/^[1-9][0-9]{0,77}$/).describe("Token amount to sell in RAW units: a positive integer string, at most u64 (no decimals, sign or exponent)"),
+      },
+      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      async ({ mint, amount }) => ({
+        content: [{ type: "text" as const, text: await restQuery("GET", `/tokens/${encodeURIComponent(mint)}/sell-quote?amount=${encodeURIComponent(amount)}`) }],
+      })
+    );
+
     // ── Copy-Trade rules (PRO+) ──
     //
     // Tier limits (rules per account, source wallets per rule) are enforced by
