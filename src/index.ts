@@ -88,6 +88,27 @@ async function initAuth() {
   );
 }
 
+const U64_MAX = BigInt("18446744073709551615");
+
+/**
+ * `X-Payment-Charged` (server 2026-12-10): false on a free x402 answer (the
+ * payment was verified but never settled), true when the header says so or a
+ * settlement (PAYMENT-RESPONSE) came back, else null.
+ */
+export function paymentCharged(res: Response): boolean | null {
+  const h = res.headers.get("x-payment-charged")?.trim().toLowerCase();
+  if (h === "false") return false;
+  if (h === "true") return true;
+  return res.headers.get("payment-response") ? true : null;
+}
+
+/** Additive `_x402_charged` on an object answer (unchanged when unknown). */
+export function withCharged(data: unknown, charged: boolean | null): unknown {
+  if (charged === null) return data;
+  if (data && typeof data === "object" && !Array.isArray(data)) return { ...(data as Record<string, unknown>), _x402_charged: charged };
+  return { data, _x402_charged: charged };
+}
+
 async function query(path: string, params?: Record<string, string | number>) {
   // API key uses /api/v1/ endpoints; x402 uses /api/x402/
   const apiPath = rewritePath(path, authMode);
@@ -118,7 +139,7 @@ async function query(path: string, params?: Record<string, string | number>) {
             : "Final. Do NOT pay again for this request; report payment_id for manual handling.",
       } }, null, 2);
     }
-    return JSON.stringify(withPaidResult(await res.json(), provenance), null, 2);
+    return JSON.stringify(withCharged(withPaidResult(await res.json(), provenance), paymentCharged(res)), null, 2);
   }
   const res = await fetch(url.toString(), { headers });
   if (!res.ok) {
@@ -608,6 +629,102 @@ function registerTools(server: McpServer) {
       content: [{ type: "text" as const, text: await query(`/api/x402/tokens/${encodeURIComponent(mint)}/bundle-share`, { window, min_wallets }) }],
     })
   );
+
+  // ── Market reads, keyless since 4.4.0 (server 2026-12-10). With an msk_ key the
+  // /api/x402/ path is rewritten to /api/v1/ (same handler); in x402 mode each
+  // call is paid within SVM_PRIVATE_KEY's policy caps. A free x402 answer (no
+  // charge, e.g. a sell quote no venue can serve) carries `_x402_charged: false`.
+
+  server.tool(
+    "madeonsol_token_get",
+    "Comprehensive per-mint snapshot: price (VWAP), market cap, 24h volume, deployer reputation, KOL smart-money activity, first_seen_at + age_seconds, and blacklist status — all in one call. ULTRA adds individual KOL wallet addresses in top_buyers[]. Works with an msk_ key or keyless via x402 ($0.005/call).",
+    { mint: z.string().describe("Token mint address (base58)") },
+    readOnlyAnnotations,
+    async ({ mint }) => ({
+      content: [{ type: "text" as const, text: await query(`/api/x402/token/${encodeURIComponent(mint)}`) }],
+    })
+  );
+
+  server.tool(
+    "madeonsol_token_batch",
+    "Bulk lookup of up to 50 mints in one request. Returns the same per-mint shape as madeonsol_token_get. DB queries batched with IN(...); dex-stream + RPC fan-outs run in parallel. ~10-20× cheaper than N sequential calls — ideal for sniper pipelines scoring many tokens at once. Works with an msk_ key (POST /token/batch) or keyless via x402 ($0.01/call, GET /api/x402/token/batch?mints=).",
+    { mints: z.array(z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)).min(1).max(50).describe("1–50 base58 Solana token mints") },
+    readOnlyAnnotations,
+    async ({ mints }) => {
+      if (authMode === "madeonsol") {
+        const res = await fetch(`${BASE_URL}/api/v1/token/batch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...apiKeyHeaders() },
+          body: JSON.stringify({ mints }),
+        });
+        const text = res.ok ? JSON.stringify(await res.json(), null, 2) : `Error ${res.status}: ${await res.text().catch(() => "")}`;
+        return { content: [{ type: "text" as const, text }] };
+      }
+      return { content: [{ type: "text" as const, text: await query("/api/x402/token/batch", { mints: mints.join(",") }) }] };
+    }
+  );
+
+  server.tool(
+    "madeonsol_token_pools",
+    "Per-venue liquidity map for a Solana token — every DEX pool it trades in (pump.fun/PumpSwap/Raydium/Meteora/Orca) with per-pool liquidity, live vs parked (is_active), plus a summary (total liquidity, pool/DEX counts, primary/deepest pool, top_pool_share_pct concentration). Shows WHERE liquidity sits and how fragmented it is, vs the single aggregate number from the token endpoint. Works with an msk_ key (PRO+) or keyless via x402 ($0.005/call).",
+    { mint: z.string().describe("Token mint address (base58)") },
+    readOnlyAnnotations,
+    async ({ mint }) => ({
+      content: [{ type: "text" as const, text: await query(`/api/x402/tokens/${encodeURIComponent(mint)}/pools`) }],
+    })
+  );
+
+  server.tool(
+    "madeonsol_token_trades",
+    "Mint-scoped trade tape — cursor-paginated raw trades for one token, newest first (the backfill/history complement to the live DEX firehose stream). Each trade: tx_signature, wallet_address, action (buy|sell), sol_amount|null (null = SOL consideration unproven, see event.price_status; 0 = measured zero), token_amount, price_sol|null, price_usd|null, market_price_sol|null, market_price_usd|null, early_buyer_rank|null, slot|null, block_time (unix sec), traded_at (ISO). TWO PRICES, and picking the wrong one gives wrong answers: price_sol is THIS trade's executed price (sol_amount / token_amount — the trader's all-in rate, including swap fee and any account rent, not the pool mid), while market_price_sol is the canonical pool price sampled near that slot and is SHARED by every trade in the slot. Use price_sol for cost basis, fills and PnL; use market_price_sol for a per-token price series independent of trade size and direction. Filters: action, wallet, since/until (unix seconds — defaults to FULL history, not 90d). Pass next_cursor from the previous response to page older trades; has_more tells you when to stop. Coverage honesty: capture starts 2026-04-12 and is pump.fun-pipeline scoped — the response carries coverage.history_start + coverage.scope so agents can reason about gaps. Works with an msk_ key (PRO/ULTRA) or keyless via x402 ($0.005/call).",
+    {
+      mint: z.string().describe("Token mint address (base58)"),
+      limit: z.number().int().min(1).max(500).default(100).describe("Trades per page (1-500, default 100)"),
+      cursor: z.string().optional().describe("Cursor from previous response's next_cursor field"),
+      action: z.enum(["buy", "sell"]).optional().describe("Filter to buys or sells only"),
+      wallet: z.string().optional().describe("Filter to a single wallet address (base58)"),
+      since: z.number().int().min(0).optional().describe("Unix epoch seconds — default full history (2026-04-12 onward)"),
+      until: z.number().int().min(0).optional().describe("Unix epoch seconds — default now"),
+    },
+    readOnlyAnnotations,
+    async ({ mint, limit, cursor, action, wallet, since, until }) => {
+      const params: Record<string, string | number> = { limit };
+      if (cursor) params.cursor = cursor;
+      if (action) params.action = action;
+      if (wallet) params.wallet = wallet;
+      if (since !== undefined) params.since = since;
+      if (until !== undefined) params.until = until;
+      return { content: [{ type: "text" as const, text: await query(`/api/x402/tokens/${encodeURIComponent(mint)}/trades`, params) }] };
+    }
+  );
+
+  server.tool(
+    "madeonsol_token_sell_quote",
+    "Exact sell quote per venue (GET /tokens/{mint}/sell-quote, contract sell-quote.v1; msk_ key PRO+, or keyless via x402 at $0.01/call, free with _x402_charged false when no venue can quote): what a seller of `amount` RAW token units would receive on each known venue (up to 5, no route aggregation). Per venue: amount_out_raw = the NET amount after every venue fee, exact integer string in the quote mint's raw units, with quote_mint and quote_decimals; gross_out_raw and per-component fees in raw units; amount_out_sol_estimate and amount_out_usd_estimate are ESTIMATES from a price (null with estimate_status when no price) and never change amount_out_raw. Every quote is a SNAPSHOT at one confirmed slot (as_of_slot, head_slot, slots_behind_head at most 2, age_ms at most 2 s), price_semantics snapshot_not_guaranteed: execution is not guaranteed. A venue whose engine cannot prove the number is status refused with one closed reason and retryable, and every amount null (never 0 for unknown). best_pool_by_quote names the best ok pool per quote mint; different quote mints are never ranked against each other. Venues quoted today: pump.fun curve, LaunchLab curve, PumpSwap, Raydium AMM v4 / CPMM, Meteora DAMM v1 / v2; concentrated pools (Orca Whirlpool, Raydium CLMM, Meteora DLMM) mostly refuse pool_not_subscribed for now.",
+    {
+      mint: z.string().describe("Token mint address (base58)"),
+      amount: z.string().regex(/^[1-9][0-9]{0,19}$/).refine((a) => BigInt(a) <= U64_MAX, "at most u64").describe("Token amount to sell in RAW units: a positive integer string, at most u64 (no decimals, sign or exponent)"),
+    },
+    readOnlyAnnotations,
+    async ({ mint, amount }) => ({
+      content: [{ type: "text" as const, text: await query(`/api/x402/tokens/${encodeURIComponent(mint)}/sell-quote`, { amount }) }],
+    })
+  );
+
+  server.tool(
+    "madeonsol_wallet_holdings",
+    "Verified CURRENT on-chain holdings for any wallet — reads the wallet's actual SPL + Token-2022 token accounts and SOL balance directly from chain, enriches each with our price/MC/name/symbol, and computes transfer_delta (on-chain amount − trade-derived net position, which exposes non-swap flows: airdrops, insider funding, wallet-hopping). Distinct from madeonsol_wallet_positions (trade-derived FIFO): holdings = what the wallet actually holds right now. Returns { address, sol_balance, holdings[], summary (token_accounts, non_zero, returned, priced, total_value_usd, truncated), verified_at, trade_window_days, cache_hit, ttl_seconds }; each holding: mint, symbol, name, amount, amount_raw, decimals, token_program (spl|token2022), price_usd, value_usd, market_cap_usd, is_bonded, trade_derived_amount, transfer_delta. Works with an msk_ key (ULTRA) or keyless via x402 ($0.01/call).",
+    {
+      address: z.string().describe("Solana wallet address (base58)"),
+      limit: z.number().int().min(1).max(500).default(200).describe("Max holdings to return (1-500, default 200)"),
+      min_value_usd: z.number().min(0).default(0).describe("Only return holdings worth at least this many USD (default 0)"),
+    },
+    readOnlyAnnotations,
+    async ({ address, limit, min_value_usd }) => ({
+      content: [{ type: "text" as const, text: await query(`/api/x402/wallet/${encodeURIComponent(address)}/holdings`, { limit, min_value_usd }) }],
+    })
+  );
+
   const hasRestAuth = authMode === "madeonsol";
     async function walletTrackerRequest(method: string, path: string, body?: unknown): Promise<string> {
       const headers: Record<string, string> = { "Content-Type": "application/json", ...apiKeyHeaders() };
@@ -766,25 +883,6 @@ function registerTools(server: McpServer) {
           const res = await fetch(`${BASE_URL}/api/v1/wallet/${encodeURIComponent(address)}/positions`, {
             headers: { "Content-Type": "application/json", ...apiKeyHeaders() },
           });
-          const text = res.ok ? JSON.stringify(await res.json(), null, 2) : `Error ${res.status}: ${await res.text().catch(() => "")}`;
-          return { content: [{ type: "text" as const, text }] };
-        }
-      );
-
-      server.tool(
-        "madeonsol_wallet_holdings",
-        "Verified CURRENT on-chain holdings for any wallet — reads the wallet's actual SPL + Token-2022 token accounts and SOL balance directly from chain, enriches each with our price/MC/name/symbol, and computes transfer_delta (on-chain amount − trade-derived net position, which exposes non-swap flows: airdrops, insider funding, wallet-hopping). Distinct from madeonsol_wallet_positions (trade-derived FIFO): holdings = what the wallet actually holds right now. Returns { address, sol_balance, holdings[], summary (token_accounts, non_zero, returned, priced, total_value_usd, truncated), verified_at, trade_window_days, cache_hit, ttl_seconds }; each holding: mint, symbol, name, amount, amount_raw, decimals, token_program (spl|token2022), price_usd, value_usd, market_cap_usd, is_bonded, trade_derived_amount, transfer_delta. ULTRA only.",
-        {
-          address: z.string().describe("Solana wallet address (base58)"),
-          limit: z.number().min(1).max(500).default(200).describe("Max holdings to return (1-500, default 200)"),
-          min_value_usd: z.number().min(0).default(0).describe("Only return holdings worth at least this many USD (default 0)"),
-        },
-        { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-        async ({ address, limit, min_value_usd }) => {
-          const url = new URL(`${BASE_URL}/api/v1/wallet/${encodeURIComponent(address)}/holdings`);
-          url.searchParams.set("limit", String(limit));
-          url.searchParams.set("min_value_usd", String(min_value_usd));
-          const res = await fetch(url.toString(), { headers: { "Content-Type": "application/json", ...apiKeyHeaders() } });
           const text = res.ok ? JSON.stringify(await res.json(), null, 2) : `Error ${res.status}: ${await res.text().catch(() => "")}`;
           return { content: [{ type: "text" as const, text }] };
         }
@@ -1196,16 +1294,6 @@ function registerTools(server: McpServer) {
       }
     );
 
-    server.tool(
-      "madeonsol_token_pools",
-      "Per-venue liquidity map for a Solana token — every DEX pool it trades in (pump.fun/PumpSwap/Raydium/Meteora/Orca) with per-pool liquidity, live vs parked (is_active), plus a summary (total liquidity, pool/DEX counts, primary/deepest pool, top_pool_share_pct concentration). Shows WHERE liquidity sits and how fragmented it is, vs the single aggregate number from the token endpoint.",
-      { mint: z.string().describe("Token mint address (base58)") },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mint }) => ({
-        content: [{ type: "text" as const, text: await restQuery("GET", `/tokens/${encodeURIComponent(mint)}/pools`) }],
-      })
-    );
-
 
 
     server.tool(
@@ -1492,33 +1580,6 @@ function registerTools(server: McpServer) {
     );
 
     server.tool(
-      "madeonsol_token_trades",
-      "Mint-scoped trade tape — cursor-paginated raw trades for one token, newest first (the backfill/history complement to the live DEX firehose stream). Each trade: tx_signature, wallet_address, action (buy|sell), sol_amount|null (null = SOL consideration unproven, see event.price_status; 0 = measured zero), token_amount, price_sol|null, price_usd|null, market_price_sol|null, market_price_usd|null, early_buyer_rank|null, slot|null, block_time (unix sec), traded_at (ISO). TWO PRICES, and picking the wrong one gives wrong answers: price_sol is THIS trade's executed price (sol_amount / token_amount — the trader's all-in rate, including swap fee and any account rent, not the pool mid), while market_price_sol is the canonical pool price sampled near that slot and is SHARED by every trade in the slot. Use price_sol for cost basis, fills and PnL; use market_price_sol for a per-token price series independent of trade size and direction. Filters: action, wallet, since/until (unix seconds — defaults to FULL history, not 90d). Pass next_cursor from the previous response to page older trades; has_more tells you when to stop. Coverage honesty: capture starts 2026-04-12 and is pump.fun-pipeline scoped — the response carries coverage.history_start + coverage.scope so agents can reason about gaps. PRO/ULTRA only.",
-      {
-        mint: z.string().describe("Token mint address (base58)"),
-        limit: z.number().min(1).max(500).default(100).describe("Trades per page (1-500, default 100)"),
-        cursor: z.string().optional().describe("Cursor from previous response's next_cursor field"),
-        action: z.enum(["buy", "sell"]).optional().describe("Filter to buys or sells only"),
-        wallet: z.string().optional().describe("Filter to a single wallet address (base58)"),
-        since: z.number().optional().describe("Unix epoch seconds — default full history (2026-04-12 onward)"),
-        until: z.number().optional().describe("Unix epoch seconds — default now"),
-      },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mint, limit, cursor, action, wallet, since, until }) => {
-        const url = new URL(`${BASE_URL}/api/v1/tokens/${encodeURIComponent(mint)}/trades`);
-        url.searchParams.set("limit", String(limit));
-        if (cursor) url.searchParams.set("cursor", cursor);
-        if (action) url.searchParams.set("action", action);
-        if (wallet) url.searchParams.set("wallet", wallet);
-        if (since !== undefined) url.searchParams.set("since", String(since));
-        if (until !== undefined) url.searchParams.set("until", String(until));
-        const res = await fetch(url.toString(), { headers: { "Content-Type": "application/json", ...apiKeyHeaders() } });
-        const text = res.ok ? JSON.stringify(await res.json(), null, 2) : `Error ${res.status}: ${await res.text().catch(() => "")}`;
-        return { content: [{ type: "text" as const, text }] };
-      }
-    );
-
-    server.tool(
       "madeonsol_tokens_batch_buyer_quality",
       "Bulk buyer-quality scoring for up to 50 mints in one call. Shares the 5-min LRU cache with the single-mint endpoint — already-warm mints return at ~zero cost. Response includes cache_hits counter.",
       { mints: z.array(z.string()).min(1).max(50).describe("1–50 base58 Solana token mints") },
@@ -1539,39 +1600,6 @@ function registerTools(server: McpServer) {
     );
 
     // ── Token intelligence (/token/{mint} + batch) ──
-
-    server.tool(
-      "madeonsol_token_get",
-      "Comprehensive per-mint snapshot: price (VWAP), market cap, 24h volume, deployer reputation, KOL smart-money activity, first_seen_at + age_seconds, and blacklist status — all in one call. ULTRA adds individual KOL wallet addresses in top_buyers[].",
-      { mint: z.string().describe("Token mint address (base58)") },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mint }) => ({
-        content: [{ type: "text" as const, text: await restQuery("GET", `/token/${encodeURIComponent(mint)}`) }],
-      })
-    );
-
-    server.tool(
-      "madeonsol_token_batch",
-      "Bulk lookup of up to 50 mints in one request. Returns the same per-mint shape as madeonsol_token_get. DB queries batched with IN(...); dex-stream + RPC fan-outs run in parallel. ~10-20× cheaper than N sequential calls — ideal for sniper pipelines scoring many tokens at once.",
-      { mints: z.array(z.string()).min(1).max(50).describe("1–50 base58 Solana token mints") },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mints }) => ({
-        content: [{ type: "text" as const, text: await restQuery("POST", "/token/batch", { mints }) }],
-      })
-    );
-
-    server.tool(
-      "madeonsol_token_sell_quote",
-      "Exact sell quote per venue (GET /tokens/{mint}/sell-quote, contract sell-quote.v1, PRO+, msk_ API key only, no x402 route): what a seller of `amount` RAW token units would receive on each known venue (up to 5, no route aggregation). Per venue: amount_out_raw = the NET amount after every venue fee, exact integer string in the quote mint's raw units, with quote_mint and quote_decimals; gross_out_raw and per-component fees in raw units; amount_out_sol_estimate and amount_out_usd_estimate are ESTIMATES from a price (null with estimate_status when no price) and never change amount_out_raw. Every quote is a SNAPSHOT at one confirmed slot (as_of_slot, head_slot, slots_behind_head at most 2, age_ms at most 2 s), price_semantics snapshot_not_guaranteed: execution is not guaranteed. A venue whose engine cannot prove the number is status refused with one closed reason and retryable, and every amount null (never 0 for unknown). best_pool_by_quote names the best ok pool per quote mint; different quote mints are never ranked against each other. Venues quoted today: pump.fun curve, LaunchLab curve, PumpSwap, Raydium AMM v4 / CPMM, Meteora DAMM v1 / v2; concentrated pools (Orca Whirlpool, Raydium CLMM, Meteora DLMM) mostly refuse pool_not_subscribed for now.",
-      {
-        mint: z.string().describe("Token mint address (base58)"),
-        amount: z.string().regex(/^[1-9][0-9]{0,77}$/).describe("Token amount to sell in RAW units: a positive integer string, at most u64 (no decimals, sign or exponent)"),
-      },
-      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      async ({ mint, amount }) => ({
-        content: [{ type: "text" as const, text: await restQuery("GET", `/tokens/${encodeURIComponent(mint)}/sell-quote?amount=${encodeURIComponent(amount)}`) }],
-      })
-    );
 
     // ── Copy-Trade rules (PRO+) ──
     //

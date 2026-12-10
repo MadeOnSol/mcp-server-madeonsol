@@ -15,3 +15,11 @@ export declare function resolveAuthMode(env?: {
  * rewritten to /api/v1/. Extracted from query() so it is unit-testable.
  */
 export declare function rewritePath(path: string, mode: AuthMode): string;
+/**
+ * `X-Payment-Charged` (server 2026-12-10): false on a free x402 answer (the
+ * payment was verified but never settled), true when the header says so or a
+ * settlement (PAYMENT-RESPONSE) came back, else null.
+ */
+export declare function paymentCharged(res: Response): boolean | null;
+/** Additive `_x402_charged` on an object answer (unchanged when unknown). */
+export declare function withCharged(data: unknown, charged: boolean | null): unknown;
